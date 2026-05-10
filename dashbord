@@ -1,0 +1,266 @@
+import React, { useState, useEffect } from 'react';
+
+// Функция для форматирования чисел в рубли
+const formatMoney = (amount) => {
+  if (amount === undefined || amount === null) return '0 ₽';
+  return Math.round(amount).toLocaleString('ru-RU') + ' ₽';
+};
+
+// Функция для правильного парсинга CSV (учитывает кавычки и запятые внутри чисел)
+const parseCSV = (str) => {
+  const result = [];
+  let row = [];
+  let inQuotes = false;
+  let val = '';
+  for (let i = 0; i < str.length; i++) {
+    let c = str[i];
+    if (c === '"' && str[i + 1] === '"') {
+      val += '"';
+      i++; // пропускаем экранированную кавычку
+    } else if (c === '"') {
+      inQuotes = !inQuotes;
+    } else if (c === ',' && !inQuotes) {
+      row.push(val.trim());
+      val = '';
+    } else if ((c === '\n' || c === '\r') && !inQuotes) {
+      if (c === '\r' && str[i + 1] === '\n') i++; // обрабатываем перенос строки Windows (CRLF)
+      row.push(val.trim());
+      result.push(row);
+      row = [];
+      val = '';
+    } else {
+      val += c;
+    }
+  }
+  if (val || row.length > 0) {
+    row.push(val.trim());
+    result.push(row);
+  }
+  return result;
+};
+
+// Очистка строки и превращение её в число (например "55 787,5" -> 55787.5)
+const parseNumber = (str) => {
+  if (!str) return 0;
+  const cleaned = str.replace(/\s/g, '').replace(',', '.').replace(/"/g, '');
+  const val = parseFloat(cleaned);
+  return isNaN(val) ? 0 : val;
+};
+
+const SummaryCard = ({ title, value, type, icon }) => {
+  const isPositive = value >= 0;
+  
+  let color = 'bg-blue-600';
+  let textColor = 'text-blue-600';
+  let bgColor = 'bg-blue-50';
+  
+  if (type === 'income') {
+    color = 'bg-emerald-500'; textColor = 'text-emerald-600'; bgColor = 'bg-emerald-50';
+  } else if (type === 'expense') {
+    color = 'bg-rose-500'; textColor = 'text-rose-600'; bgColor = 'bg-rose-50';
+  } else if (type === 'balance') {
+    color = isPositive ? 'bg-indigo-600' : 'bg-rose-600';
+    textColor = isPositive ? 'text-indigo-600' : 'text-rose-600';
+    bgColor = isPositive ? 'bg-indigo-50' : 'bg-rose-50';
+  }
+
+  return (
+    <div className="bg-white p-6 rounded-3xl shadow-sm border border-slate-100 flex flex-col justify-between transition-all hover:shadow-md">
+      <div className="flex justify-between items-start mb-4">
+        <div className={`p-3 rounded-2xl ${bgColor} ${textColor}`}>
+          {icon}
+        </div>
+      </div>
+      <div>
+        <p className="text-slate-400 text-xs font-bold uppercase tracking-wider">{title}</p>
+        <h3 className={`text-3xl font-black mt-1 ${type === 'balance' && !isPositive ? 'text-rose-600' : 'text-slate-900'}`}>
+          {formatMoney(value)}
+        </h3>
+      </div>
+    </div>
+  );
+};
+
+export default function App() {
+  const [data, setData] = useState({
+    monthlyData: [],
+    totalIncome: 0,
+    totalExpenses: 0,
+    totalBalance: 0
+  });
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    const fetchDataFromGoogleSheet = async () => {
+      // Ваша ссылка на CSV
+      const GOOGLE_SHEET_CSV_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vQz-3lxqk_mF58a2cbGo7H4G6Cajku7BVcLUIO3mwhU8qeREWBRG1ww6sn_ZPJKTKsl_DAfvVIh1OgV/pub?gid=358088266&single=true&output=csv'; 
+
+      setLoading(true);
+      setError(null);
+      try {
+        const response = await fetch(GOOGLE_SHEET_CSV_URL);
+        if (!response.ok) throw new Error('Не удалось скачать данные');
+        
+        const csvText = await response.text();
+        const rows = parseCSV(csvText);
+        
+        // Ищем индексы нужных строк по первому столбцу
+        const headerIdx = rows.findIndex(r => r.some(c => c && c.toLowerCase().includes('январь')));
+        const expRow = rows.find(r => r[0] && r[0].toLowerCase().includes('расходы')) || [];
+        const incRow = rows.find(r => r[0] && r[0].toLowerCase().includes('доходы')) || [];
+        const balRow = rows.find(r => r[0] && r[0].toLowerCase().includes('баланс')) || [];
+
+        if (headerIdx === -1) {
+          throw new Error('Не удалось найти строку с месяцами (Январь, Февраль...)');
+        }
+
+        const headers = rows[headerIdx];
+        const monthlyData = [];
+        let totalIncome = 0;
+        let totalExpenses = 0;
+        let totalBalance = 0;
+
+        // Перебираем колонки (начиная со второй, так как первая — это названия строк)
+        for (let i = 1; i < headers.length; i++) {
+          const monthName = headers[i];
+          if (!monthName) continue; // пропускаем пустые столбцы
+
+          const income = parseNumber(incRow[i]);
+          const expenses = parseNumber(expRow[i]);
+          const balance = parseNumber(balRow[i]);
+
+          // Добавляем месяц в список, если в нем есть хоть какие-то движения или баланс
+          // Либо можно выводить все колонки, которые есть в таблице
+          if (income !== 0 || expenses !== 0 || balance !== 0 || monthName === 'Июнь') {
+             monthlyData.push({ month: monthName, income, expenses, balance });
+             totalIncome += income;
+             totalExpenses += expenses;
+             totalBalance += balance;
+          }
+        }
+
+        setData({ monthlyData, totalIncome, totalExpenses, totalBalance });
+
+      } catch (err) {
+        console.error('Ошибка при загрузке данных:', err);
+        setError(err.message);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    fetchDataFromGoogleSheet();
+  }, []);
+
+  return (
+    <div className="min-h-screen bg-slate-50 p-4 md:p-8 text-slate-900 font-sans">
+      <div className="max-w-5xl mx-auto">
+        
+        {/* Шапка */}
+        <header className="flex flex-col md:flex-row justify-between items-start md:items-center mb-8 gap-4">
+          <div>
+            <h1 className="text-3xl font-black tracking-tight flex items-center gap-3">
+              ФИНАНСОВАЯ <span className="text-blue-600">СВОДКА</span>
+              {loading && <span className="w-5 h-5 border-4 border-blue-600 border-t-transparent rounded-full animate-spin"></span>}
+            </h1>
+            <p className="text-slate-500 text-sm font-medium mt-1">Доходы, расходы и баланс по месяцам из Google Таблиц</p>
+          </div>
+          <button 
+            onClick={() => window.location.reload()}
+            className="px-4 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-50 flex items-center gap-2 shadow-sm"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            ОБНОВИТЬ ДАННЫЕ
+          </button>
+        </header>
+
+        {error && (
+          <div className="bg-rose-50 text-rose-600 p-4 rounded-2xl mb-8 border border-rose-100 font-medium">
+            Ошибка: {error}
+          </div>
+        )}
+
+        <div className={`transition-opacity duration-500 ${loading ? 'opacity-40 pointer-events-none' : 'opacity-100'}`}>
+          
+          {/* Общие показатели */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 mb-10">
+            <SummaryCard 
+              title="Суммарный доход" 
+              value={data.totalIncome} 
+              type="income"
+              icon={<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M12 1v22M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>}
+            />
+            <SummaryCard 
+              title="Суммарные расходы" 
+              value={data.totalExpenses} 
+              type="expense"
+              icon={<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/></svg>}
+            />
+            <SummaryCard 
+              title="Общий баланс" 
+              value={data.totalBalance} 
+              type="balance"
+              icon={<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 15h0M2 9.5h20"/></svg>}
+            />
+          </div>
+
+          {/* Таблица по месяцам */}
+          <div className="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden">
+            <div className="px-8 py-6 border-b border-slate-50">
+              <h3 className="text-lg font-black tracking-tight">Разбивка по месяцам</h3>
+            </div>
+            
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-slate-50/80 text-slate-400 text-xs font-black uppercase tracking-[0.15em]">
+                  <tr>
+                    <th className="px-8 py-4 w-1/4">Месяц</th>
+                    <th className="px-8 py-4 w-1/4">Доходы</th>
+                    <th className="px-8 py-4 w-1/4">Расходы</th>
+                    <th className="px-8 py-4 w-1/4 text-right">Баланс</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-50">
+                  {data.monthlyData.length > 0 ? (
+                    data.monthlyData.map((row, i) => (
+                      <tr key={i} className="hover:bg-slate-50/50 transition-colors group">
+                        <td className="px-8 py-5 text-sm font-black text-slate-700">{row.month}</td>
+                        <td className="px-8 py-5 font-bold text-emerald-600">
+                          {row.income > 0 ? `+ ${formatMoney(row.income)}` : '—'}
+                        </td>
+                        <td className="px-8 py-5 font-bold text-rose-500">
+                          {row.expenses > 0 ? `- ${formatMoney(row.expenses)}` : '—'}
+                        </td>
+                        <td className={`px-8 py-5 font-black text-right ${row.balance < 0 ? 'text-rose-600' : 'text-slate-900'}`}>
+                          {formatMoney(row.balance)}
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td colSpan="4" className="px-8 py-10 text-center text-slate-400 font-medium">
+                        Данные не найдены или таблица пуста
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+                <tfoot className="bg-slate-50 font-black">
+                  <tr>
+                    <td className="px-8 py-5 text-slate-900">ИТОГО</td>
+                    <td className="px-8 py-5 text-emerald-600">+ {formatMoney(data.totalIncome)}</td>
+                    <td className="px-8 py-5 text-rose-500">- {formatMoney(data.totalExpenses)}</td>
+                    <td className={`px-8 py-5 text-right ${data.totalBalance < 0 ? 'text-rose-600' : 'text-indigo-600'}`}>
+                      {formatMoney(data.totalBalance)}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </div>
+  );
+}
